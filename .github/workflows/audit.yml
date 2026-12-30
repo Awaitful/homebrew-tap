@@ -1,0 +1,56 @@
+name: Audit the cask
+
+# Runs in Awaitful/homebrew-tap, where Awaitful's release workflow copies this file. The source is
+# packages/macos/homebrew/ in the Awaitful monorepo; a change made here directly is overwritten by
+# the next Mac release.
+#
+# Two questions, on every push and once a week:
+#   - does the cask pass Homebrew's own style and strict online audit (download, checksum, URL,
+#     Gatekeeper)?
+#   - does the cask still match the app's update feed, or has a release reached the feed and not
+#     the tap?
+
+on:
+  push:
+  pull_request:
+  schedule:
+    # Mondays, so a release that reached the feed but not the tap is noticed within a week.
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: Style, audit and livecheck
+    runs-on: macos-15
+    env:
+      # This job audits this tap's own checkout, so there is nothing to protect it from, and the
+      # trust question has nobody to answer it.
+      HOMEBREW_NO_REQUIRE_TAP_TRUST: '1'
+      HOMEBREW_NO_ANALYTICS: '1'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Tap this checkout
+        run: |
+          brew update
+          brew tap awaitful/tap "$GITHUB_WORKSPACE"
+
+      - name: Style
+        run: brew style awaitful/tap
+
+      - name: Audit
+        # Not --new: that adds Homebrew's notability check, which applies to submissions to
+        # homebrew/cask, not to a tap.
+        run: brew audit --cask --strict --online awaitful/tap/awaitful
+
+      - name: The cask keeps up with the update feed
+        run: |
+          brew livecheck --cask --json awaitful/tap/awaitful | tee livecheck.json
+          if ! jq -e '.[0].version.outdated == false' livecheck.json >/dev/null; then
+            echo "::error::The update feed offers a newer version than this cask. The Mac release's tap step did not finish: re-run Release macOS App for that version."
+            exit 1
+          fi
